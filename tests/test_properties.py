@@ -62,6 +62,11 @@ def saved_states(draw):
         state["keyboard_backlight_percentage"] = (
             draw(st.integers(0, 100)) if state["keyboard_backlights"] else None
         )
+    if draw(st.booleans()):
+        state["extension_uuid"] = draw(st.sampled_from((
+            "system-monitor-next@paradoxxx.zero.gmail.com",
+            "system-monitor-next@eturkes.com",
+        )))
     return state
 
 
@@ -70,7 +75,7 @@ def candidate_states(draw):
     state = draw(saved_states())
     key = draw(st.sampled_from((
         "version", "extension_enabled", "clock_show_seconds",
-        "keyboard_backlights", "keyboard_backlight_percentage",
+        "keyboard_backlights", "keyboard_backlight_percentage", "extension_uuid",
     )))
     if draw(st.booleans()):
         state.pop(key, None)

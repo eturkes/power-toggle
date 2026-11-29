@@ -46,6 +46,7 @@ class DesktopTestCase(unittest.TestCase):
         }
         self.power_proxy = mock.Mock()
         self.power_proxy.get_cached_property.side_effect = self.power_property
+        self.real_set_extension_enabled = POWER_TOGGLE.set_extension_enabled
         self.behavior_patches = (
             mock.patch.object(POWER_TOGGLE, "upower_proxy", return_value=self.power_proxy),
             mock.patch.object(
@@ -205,6 +206,64 @@ class PolicyStateTests(DesktopTestCase):
 
         self.assertEqual(json.loads(self.state_file.read_text(encoding="utf-8")), state)
         self.assertEqual(self.state_file.stat().st_mode & 0o777, 0o600)
+
+    def test_removed_upstream_baseline_does_not_disable_fork_on_ac(self) -> None:
+        POWER_TOGGLE.save_state(
+            {"version": 1, "extension_enabled": False, "clock_show_seconds": True}
+        )
+        self.desktop["seconds"] = False
+        proxy = mock.Mock()
+        proxy.call_sync.return_value = POWER_TOGGLE.GLib.Variant("(a{sv})", ({},))
+        POWER_TOGGLE.set_extension_enabled.side_effect = self.real_set_extension_enabled
+        with (
+            mock.patch.object(POWER_TOGGLE, "EXTENSION_UUID", "system-monitor-next@eturkes.com"),
+            mock.patch.object(POWER_TOGGLE, "gnome_shell_extensions_proxy", return_value=proxy),
+        ):
+            result = POWER_TOGGLE.restore_pre_battery_state()
+
+        self.assertIs(result, POWER_TOGGLE.PolicyResult.COMPLETE)
+        self.assertEqual(self.desktop, {"extension": True, "seconds": True})
+        self.assertFalse(self.state_file.exists())
+        proxy.call_sync.assert_called_once()
+        method, parameters, *_ = proxy.call_sync.call_args.args
+        self.assertEqual(method, "GetExtensionInfo")
+        self.assertEqual(parameters.unpack(), ("system-monitor-next@paradoxxx.zero.gmail.com",))
+
+    def test_switch_to_fork_on_battery_preserves_other_baselines(self) -> None:
+        baseline = {
+            "version": 3,
+            "extension_enabled": False,
+            "clock_show_seconds": True,
+            "keyboard_backlights": {self.keyboard_path: 2},
+            "keyboard_backlight_percentage": 100,
+        }
+        POWER_TOGGLE.save_state(baseline)
+        self.desktop["seconds"] = False
+        self.keyboard_backlights[self.keyboard_path] = 0
+        self.gnome_keyboard_percentage = 0
+        fork = "system-monitor-next@eturkes.com"
+
+        def set_extension(enabled, uuid=fork):
+            if uuid != fork:
+                self.assertEqual(uuid, "system-monitor-next@paradoxxx.zero.gmail.com")
+                self.assertFalse(enabled)
+                return True
+            return self.set_extension(enabled)
+
+        POWER_TOGGLE.set_extension_enabled.side_effect = set_extension
+        with mock.patch.object(POWER_TOGGLE, "EXTENSION_UUID", fork):
+            self.assertIs(POWER_TOGGLE.apply_battery_policy(), POWER_TOGGLE.PolicyResult.COMPLETE)
+            self.assertFalse(self.desktop["extension"])
+            self.assertEqual(
+                POWER_TOGGLE.load_saved_state(),
+                {**baseline, "extension_enabled": True, "extension_uuid": fork},
+            )
+            self.assertIs(POWER_TOGGLE.restore_pre_battery_state(), POWER_TOGGLE.PolicyResult.COMPLETE)
+
+        self.assertEqual(self.desktop, {"extension": True, "seconds": True})
+        self.assertEqual(self.keyboard_backlights, {self.keyboard_path: 2})
+        self.assertEqual(self.gnome_keyboard_percentage, 100)
+        self.assertFalse(self.state_file.exists())
 
     def test_v1_state_adds_keyboard_baseline_on_battery(self) -> None:
         POWER_TOGGLE.save_state(
@@ -507,29 +566,25 @@ class ExtensionMutationTests(unittest.TestCase):
             mock.patch.object(
                 POWER_TOGGLE,
                 "wait_for_extension_state",
-                side_effect=(False, True),
+                side_effect=(False, True, True),
             ) as wait,
-            mock.patch.object(
-                POWER_TOGGLE,
-                "wait_for_extension_configuration",
-                return_value=True,
-            ) as wait_configuration,
             self.assertLogs("power-toggle", level="WARNING"),
         ):
             self.assertTrue(POWER_TOGGLE.set_extension_enabled(False))
 
+        uuid = POWER_TOGGLE.EXTENSION_UUID
         self.assertEqual(
             request.call_args_list,
-            [mock.call(proxy, True), mock.call(proxy, False)],
+            [mock.call(proxy, True, uuid), mock.call(proxy, False, uuid)],
         )
         self.assertEqual(
             wait.call_args_list,
             [
-                mock.call(proxy, False, log_failure=False),
-                mock.call(proxy, False),
+                mock.call(proxy, False, uuid, log_failure=False),
+                mock.call(proxy, True, uuid, require_runtime=False),
+                mock.call(proxy, False, uuid),
             ],
         )
-        wait_configuration.assert_called_once_with(proxy, True)
 
 
 class ExtensionRuntimeTests(unittest.TestCase):

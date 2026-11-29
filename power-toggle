@@ -23,7 +23,9 @@ gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
 
-EXTENSION_UUID = "system-monitor-next@paradoxxx.zero.gmail.com"
+UPSTREAM_EXTENSION_UUID = "system-monitor-next@paradoxxx.zero.gmail.com"
+FORK_EXTENSION_UUID = "system-monitor-next@eturkes.com"
+EXTENSION_UUID = UPSTREAM_EXTENSION_UUID
 GNOME_EXTENSIONS = "/usr/bin/gnome-extensions"
 GNOME_SHELL_NAME = "org.gnome.Shell"
 GNOME_SHELL_PATH = "/org/gnome/Shell"
@@ -90,14 +92,18 @@ def gnome_shell_extensions_proxy() -> Gio.DBusProxy:
     )
 
 
-def extension_is_enabled() -> bool:
+class ExtensionNotInstalled(RuntimeError):
+    pass
+
+
+def extension_is_enabled(uuid: str | None = None) -> bool:
     enabled = gnome_shell_settings().get_strv("enabled-extensions")
-    return EXTENSION_UUID in enabled
+    return (uuid or EXTENSION_UUID) in enabled
 
 
-def extension_is_installed() -> bool:
+def extension_is_installed(uuid: str | None = None) -> bool:
     result = subprocess.run(
-        [GNOME_EXTENSIONS, "info", EXTENSION_UUID],
+        [GNOME_EXTENSIONS, "info", uuid or EXTENSION_UUID],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -105,10 +111,11 @@ def extension_is_installed() -> bool:
     return result.returncode == 0
 
 
-def extension_info(proxy: Gio.DBusProxy) -> dict[str, Any]:
+def extension_info(proxy: Gio.DBusProxy, uuid: str | None = None) -> dict[str, Any]:
+    uuid = uuid or EXTENSION_UUID
     result = proxy.call_sync(
         "GetExtensionInfo",
-        GLib.Variant("(s)", (EXTENSION_UUID,)),
+        GLib.Variant("(s)", (uuid,)),
         Gio.DBusCallFlags.NONE,
         -1,
         None,
@@ -118,7 +125,9 @@ def extension_info(proxy: Gio.DBusProxy) -> dict[str, Any]:
 
     values = result.unpack()
     info = values[0] if len(values) == 1 else None
-    if not isinstance(info, dict) or info.get("uuid") != EXTENSION_UUID:
+    if info == {}:
+        raise ExtensionNotInstalled(f"{uuid} is not installed")
+    if not isinstance(info, dict) or info.get("uuid") != uuid:
         raise RuntimeError("GNOME Shell returned invalid extension information")
 
     enabled = info.get("enabled")
@@ -163,11 +172,11 @@ def extension_needs_battery_reconcile(proxy: Gio.DBusProxy) -> bool:
     )
 
 
-def request_extension_enabled(proxy: Gio.DBusProxy, enabled: bool) -> bool:
+def request_extension_enabled(proxy: Gio.DBusProxy, enabled: bool, uuid: str) -> bool:
     method = "EnableExtension" if enabled else "DisableExtension"
     result = proxy.call_sync(
         method,
-        GLib.Variant("(s)", (EXTENSION_UUID,)),
+        GLib.Variant("(s)", (uuid,)),
         Gio.DBusCallFlags.NONE,
         -1,
         None,
@@ -184,15 +193,10 @@ def request_extension_enabled(proxy: Gio.DBusProxy, enabled: bool) -> bool:
     return values[0]
 
 
-def wait_for_extension_configuration(
-    proxy: Gio.DBusProxy, enabled: bool
-) -> bool:
-    return wait_for_extension_state(proxy, enabled, require_runtime=False)
-
-
 def wait_for_extension_state(
     proxy: Gio.DBusProxy,
     enabled: bool,
+    uuid: str,
     *,
     require_runtime: bool = True,
     log_failure: bool = True,
@@ -202,9 +206,9 @@ def wait_for_extension_state(
     last_error: GLib.Error | RuntimeError | None = None
     while True:
         try:
-            last_info = extension_info(proxy)
+            last_info = extension_info(proxy, uuid)
             last_error = None
-            configured = extension_is_enabled()
+            configured = extension_is_enabled(uuid)
             manager_matches = last_info["enabled"] == enabled
             runtime_matches = (
                 extension_runtime_matches(last_info, enabled)
@@ -226,19 +230,20 @@ def wait_for_extension_state(
         detail = str(last_error) if last_error else repr(last_info)
         LOG.error(
             "GNOME Shell did not settle %s as %s: %s",
-            EXTENSION_UUID,
+            uuid,
             target,
             detail,
         )
     return False
 
 
-def set_extension_enabled(enabled: bool) -> bool:
+def set_extension_enabled(enabled: bool, uuid: str | None = None) -> bool:
+    uuid = uuid or EXTENSION_UUID
     action = "enable" if enabled else "disable"
     try:
         proxy = gnome_shell_extensions_proxy()
-        info = extension_info(proxy)
-        configured = extension_is_enabled()
+        info = extension_info(proxy, uuid)
+        configured = extension_is_enabled(uuid)
         if configured == enabled and extension_runtime_matches(info, enabled):
             return True
 
@@ -246,33 +251,36 @@ def set_extension_enabled(enabled: bool) -> bool:
         # A processed opposite state gives its async manager a fresh edge.
         if info["enabled"] == enabled:
             if wait_for_extension_state(
-                proxy, enabled, log_failure=False
+                proxy, enabled, uuid, log_failure=False
             ):
                 return True
             LOG.warning(
                 "Resetting stale GNOME Shell runtime state for %s",
-                EXTENSION_UUID,
+                uuid,
             )
-            if not request_extension_enabled(proxy, not enabled):
+            if not request_extension_enabled(proxy, not enabled, uuid):
                 LOG.error(
                     "Could not reset %s before trying to %s it",
-                    EXTENSION_UUID,
+                    uuid,
                     action,
                 )
                 return False
-            if not wait_for_extension_configuration(proxy, not enabled):
+            if not wait_for_extension_state(proxy, not enabled, uuid, require_runtime=False):
                 return False
 
-        if not request_extension_enabled(proxy, enabled):
-            LOG.error("Could not %s %s", action, EXTENSION_UUID)
+        if not request_extension_enabled(proxy, enabled, uuid):
+            LOG.error("Could not %s %s", action, uuid)
             return False
-        if not wait_for_extension_state(proxy, enabled):
+        if not wait_for_extension_state(proxy, enabled, uuid):
             return False
     except (GLib.Error, RuntimeError) as error:
-        LOG.error("Could not %s %s: %s", action, EXTENSION_UUID, error)
+        if isinstance(error, ExtensionNotInstalled) and uuid != EXTENSION_UUID:
+            LOG.info("Skipping restoration for removed extension %s", uuid)
+            return True
+        LOG.error("Could not %s %s: %s", action, uuid, error)
         return False
 
-    LOG.info("%sd %s", action.capitalize(), EXTENSION_UUID)
+    LOG.info("%sd %s", action.capitalize(), uuid)
     return True
 
 
@@ -555,11 +563,26 @@ def state_snapshot() -> dict[str, Any]:
     backlights = keyboard_backlight_brightnesses()
     return {
         "version": 3,
-        "extension_enabled": extension_is_enabled(),
+        **extension_snapshot(),
         "clock_show_seconds": seconds_are_enabled(),
         "keyboard_backlights": backlights,
         "keyboard_backlight_percentage": keyboard_backlight_percentage(backlights),
     }
+
+
+def extension_snapshot() -> dict[str, Any]:
+    state: dict[str, Any] = {"extension_enabled": extension_is_enabled()}
+    # Untagged baselines belong to the upstream extension.
+    if EXTENSION_UUID != UPSTREAM_EXTENSION_UUID:
+        state["extension_uuid"] = EXTENSION_UUID
+    return state
+
+
+def restore_extension(state: dict[str, Any]) -> bool:
+    uuid = state.get("extension_uuid", UPSTREAM_EXTENSION_UUID)
+    if uuid == EXTENSION_UUID:
+        return set_extension_enabled(state["extension_enabled"])
+    return set_extension_enabled(state["extension_enabled"], uuid)
 
 
 def validate_state(state: object) -> dict[str, Any]:
@@ -571,6 +594,11 @@ def validate_state(state: object) -> dict[str, Any]:
     for key in ("extension_enabled", "clock_show_seconds"):
         if not isinstance(state.get(key), bool):
             raise ValueError(f"invalid {key!r} value")
+    if state.get("extension_uuid", UPSTREAM_EXTENSION_UUID) not in (
+        UPSTREAM_EXTENSION_UUID,
+        FORK_EXTENSION_UUID,
+    ):
+        raise ValueError("invalid extension UUID")
     if version in (2, 3):
         backlights = state.get("keyboard_backlights")
         if not isinstance(backlights, dict):
@@ -670,6 +698,17 @@ def apply_battery_policy(proxy: Gio.DBusProxy | None = None) -> PolicyResult:
             return PolicyResult.FAILED
         LOG.info("Updated the saved pre-battery keyboard backlight state")
 
+    if saved_state.get("extension_uuid", UPSTREAM_EXTENSION_UUID) != EXTENSION_UUID:
+        if not restore_extension(saved_state):
+            return PolicyResult.FAILED
+        try:
+            saved_state.pop("extension_uuid", None)
+            saved_state.update(extension_snapshot())
+            save_state(saved_state)
+        except (GLib.Error, OSError, RuntimeError) as error:
+            LOG.error("Cannot save the new extension baseline: %s", error)
+            return PolicyResult.FAILED
+
     extension_ok = set_extension_enabled(False)
     seconds_ok = set_seconds_enabled(False)
     backlights = saved_state["keyboard_backlights"]
@@ -691,7 +730,7 @@ def restore_pre_battery_state(proxy: Gio.DBusProxy | None = None) -> PolicyResul
     if saved_state is None:
         return PolicyResult.COMPLETE
 
-    extension_ok = set_extension_enabled(saved_state["extension_enabled"])
+    extension_ok = restore_extension(saved_state)
     seconds_ok = set_seconds_enabled(saved_state["clock_show_seconds"])
     backlight_result = PolicyResult.COMPLETE
     if saved_state["version"] in (2, 3):
@@ -987,4 +1026,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if extension_is_installed(FORK_EXTENSION_UUID):
+        EXTENSION_UUID = FORK_EXTENSION_UUID
     sys.exit(main())

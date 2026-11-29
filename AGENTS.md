@@ -97,7 +97,9 @@
 - Extension = verify configured + live Shell state through `GetExtensionInfo`;
   configured disabled can coexist with runtime active during startup. Preserve stale-manager
   recovery + managed `ExtensionStateChanged` reconciliation; filter settled
-  lifecycle signals to avoid feedback.
+  lifecycle signals to avoid feedback. Select installed personal fork before
+  upstream at startup; untagged baselines belong to upstream. On switch, never
+  apply an old extension's setting to its replacement.
 - Monitor = signal-driven steady state (`OnBattery`, `LidIsClosed`, managed extension events,
   bus-name ownership); retry timer only after failure. Bounded transition
   polling belongs to extension settling. Outcomes = complete | lid-deferred | failed.

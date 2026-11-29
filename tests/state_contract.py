@@ -33,6 +33,11 @@ def accepts_state(value):
         "extension_enabled": lambda v: type(v) is bool,
         "clock_show_seconds": lambda v: type(v) is bool,
     }
+    if "extension_uuid" in value:
+        fields["extension_uuid"] = lambda v: v in (
+            "system-monitor-next@paradoxxx.zero.gmail.com",
+            "system-monitor-next@eturkes.com",
+        )
     if version >= 2:
         fields["keyboard_backlights"] = valid_backlights
     if version == 3:

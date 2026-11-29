@@ -82,7 +82,7 @@ gnome-extensions enable auto-power-profile@dmy3k.github.io
 `power-toggle` watches UPower and changes desktop settings when the power source
 changes:
 
-- On battery power, it disables `system-monitor-next@paradoxxx.zero.gmail.com`
+- On battery power, it disables the managed System Monitor Next extension
   and hides seconds in the GNOME clock. It turns off every keyboard backlight
   that UPower reports. It also synchronizes the GNOME keyboard-backlight quick
   setting.
@@ -93,6 +93,13 @@ changes:
 `power-toggle` stores the pre-battery values under
 `~/.local/state/power-toggle/` (or `$XDG_STATE_HOME/power-toggle/`). A logout,
 reboot, or watcher restart on battery power does not replace these values.
+
+At startup, Power Toggle selects `system-monitor-next@eturkes.com` if GNOME
+Shell lists it as installed. Otherwise, it selects the upstream
+`system-monitor-next@paradoxxx.zero.gmail.com`. Restart the watcher after
+switching extensions. It restores an extension setting only to the extension
+that supplied it. If the previous extension was removed, it restores the other
+saved settings without changing the replacement extension.
 
 While the lid is closed, the watcher defers keyboard changes and keeps the
 saved baseline. Extension and clock changes continue. When the lid opens,
@@ -106,7 +113,8 @@ action fails. It removes the timer after a successful retry.
 
 ## Requirements
 
-- GNOME Shell with `system-monitor-next@paradoxxx.zero.gmail.com` installed
+- GNOME Shell with the upstream System Monitor Next extension or the supported
+  fork installed
 - UPower with `org.freedesktop.UPower.EnumerateKbdBacklights`
 - System Python 3 with PyGObject (`Gio` and `GLib`)
 - `gnome-extensions` and a systemd user manager
