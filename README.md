@@ -11,14 +11,16 @@ The hardware watcher selects these policies:
 | Setting | AC | Battery |
 | --- | --- | --- |
 | Power profile | `performance` | `power-saver` |
-| Intel CPU EPP | `performance` | `power` |
+| Intel CPU energy preference (EPP) | `performance` | `balance_performance` |
 | Lenovo platform profile | `performance` | `low-power` |
 | HWP dynamic boost | Enabled | Disabled |
 | Intel Xe GPU profile, every engine | `base` | `power_saving` |
 
-Intel P-state uses active HWP mode. Power Profiles Daemon owns CPU EPP and
-the platform profile. Its `powersave` governor still permits full performance
-with EPP `performance`; it does not fix the CPU at its minimum frequency.
+Intel P-state lets the processor choose its clock speed. Power Profiles Daemon
+sets the platform profile and the AC CPU preference. On battery, the hardware
+watcher changes only the CPU preference within the Power Saver profile. This
+lets short tasks use faster clocks without raising the minimum clock speed or
+switching the firmware out of low-power mode.
 See the [CPU driver documentation](https://docs.kernel.org/admin-guide/pm/intel_pstate.html)
 and the [Xe power-profile implementation](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/xe/xe_guc_pc.c).
 
@@ -28,6 +30,7 @@ intact. Battery mode uses energy-saving scaling without fixed frequency caps
 or disabling turbo. GPU frequency floors retain their driver defaults.
 
 The hardware watcher handles power-source changes, daemon restarts, and resume.
+It also restores the battery CPU preference if Power Profiles Daemon reapplies its default.
 It does not poll after applying a policy. Failed operations retry after
 30 seconds. Manual power-profile changes are reconciled to the current power
 source while this service runs.

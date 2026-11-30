@@ -174,6 +174,7 @@ class HardwareProperties(HardwareTestCase):
         shutil.rmtree(self.root / "class/drm")
         for index, maximum in enumerate(cpu_maxima):
             cpu = self.cpu_root / f"policy{index}"
+            self.put(cpu / "energy_performance_preference", "power")
             self.put(cpu / "cpuinfo_max_freq", str(maximum))
             self.put(cpu / "scaling_max_freq", str(max(1, maximum // 2)))
         for index, maximum in enumerate(gpu_maxima):
@@ -189,6 +190,9 @@ class HardwareProperties(HardwareTestCase):
             cpu = self.cpu_root / f"policy{index}"
             self.assertEqual(int(HARDWARE.read(cpu / "scaling_max_freq")), max(1, maximum // 2) if battery else maximum)
             self.assertEqual(int(HARDWARE.read(cpu / "cpuinfo_max_freq")), maximum)
+            # On AC the profile daemon owns EPP; this function must not overwrite it.
+            self.assertEqual(HARDWARE.read(cpu / "energy_performance_preference"),
+                             "balance_performance" if battery else "power")
         for index, maximum in enumerate(gpu_maxima):
             gpu = self.gpu_root / f"gt{index}/freq0"
             self.assertEqual(int(HARDWARE.read(gpu / "max_freq")), max(1, maximum // 2) if battery else maximum)

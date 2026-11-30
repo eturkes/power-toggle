@@ -129,7 +129,9 @@
   deployment paths under `/usr/local/libexec`.
 - Source owner = UPower `OnBattery`; AC → PPD `performance` + Xe `base` +
   HWP dynamic boost; battery → PPD `power-saver` + Xe `power_saving`, no HWP
-  dynamic boost. PPD owns EPP/platform profile; Xe engines are discovered afresh.
+  dynamic boost. PPD owns the platform profile + AC EPP. On battery, override
+  PPD's EPP with `balance_performance` on every CPU policy; watch EPP writes
+  because PPD can reapply its default without a profile change. Xe engines are discovered afresh.
 - AC = native CPU/GPU ceilings + turbo enabled; preserve firmware limits.
   Battery = energy preferences, no arbitrary clock/power caps.
 - Events = source/profile changes, bus ownership, resume; coalesce notifications,

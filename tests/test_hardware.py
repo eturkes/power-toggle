@@ -37,7 +37,7 @@ class HardwareTestCase(unittest.TestCase):
             cpu = self.cpu_root / f"policy{index}"
             for name, value in (
                 ("scaling_governor", "powersave"),
-                ("energy_performance_preference", "power"),
+                ("energy_performance_preference", "balance_performance"),
                 ("scaling_min_freq", "400000"),
                 ("scaling_max_freq", "5000000" if index < 4 else "3700000"),
                 ("cpuinfo_max_freq", "5000000" if index < 4 else "3700000"),
@@ -90,11 +90,43 @@ class HardwareTests(HardwareTestCase):
                 self.assertEqual(report["profile"],
                                  "power-saver" if battery else "performance")
                 self.assertEqual({cpu["epp"] for cpu in report["cpus"]},
-                                 {"power" if battery else "performance"})
+                                 {"balance_performance" if battery else "performance"})
                 self.assertEqual({gpu["profile"] for gpu in report["gpus"]},
                                  {"power_saving" if battery else "base"})
                 self.assertEqual(report["hwp_dynamic_boost"], "0" if battery else "1")
         self.timer.assert_not_called()
+
+    def test_battery_startup_overrides_stock_epp_with_profile_already_active(self):
+        self.set_profile("power-saver")
+        self.monitor.reconcile()
+        report = self.report()
+        self.assertEqual(report["issues"], [])
+        self.assertEqual({cpu["epp"] for cpu in report["cpus"]}, {"balance_performance"})
+        self.ppd.set_profile.assert_not_called()
+
+    def test_late_profile_daemon_writes_are_repaired_once_on_battery(self):
+        self.monitor.reconcile()
+        self.set_profile("power-saver")  # The profile daemon ran last on resume.
+        changed = HARDWARE.Gio.FileMonitorEvent.CHANGED
+        for _cpu in self.cpu_root.glob("policy*"):
+            self.monitor.epp_changed(None, None, None, changed)
+        self.idle.assert_called_once()
+        self.idle.call_args.args[0]()
+        self.assertEqual({cpu["epp"] for cpu in self.report()["cpus"]}, {"balance_performance"})
+
+        # Our own writes also emit events. The resulting pass must not write again.
+        self.idle.reset_mock()
+        self.monitor.epp_changed(None, None, None, changed)
+        self.idle.assert_called_once()
+        with mock.patch.object(Path, "write_text", side_effect=AssertionError("write")):
+            self.idle.call_args.args[0]()
+        self.timer.assert_not_called()
+
+    def test_epp_events_do_not_schedule_work_on_ac(self):
+        self.battery = False
+        self.monitor.reconcile()
+        self.monitor.epp_changed(None, None, None, HARDWARE.Gio.FileMonitorEvent.CHANGED)
+        self.idle.assert_not_called()
 
     def test_ac_removes_stale_software_caps_without_changing_hardware_limits(self):
         self.battery = False
@@ -181,8 +213,7 @@ class HardwareTests(HardwareTestCase):
         self.assertTrue(self.report()["issues"])
 
     def test_every_core_is_checked(self):
-        self.put(self.cpu_root / "policy7/energy_performance_preference",
-                 "balance_performance")
+        self.put(self.cpu_root / "policy7/energy_performance_preference", "power")
         self.assertEqual(self.report()["issues"],
                          ["policy7: CPU energy preference is incorrect"])
 

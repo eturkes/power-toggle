@@ -90,7 +90,7 @@ def gpu_policies(root: Path) -> list[Path]:
 
 def expected(battery: bool) -> tuple[str, str, str]:
     return (
-        ("power-saver", "power", "power_saving") if battery
+        ("power-saver", "balance_performance", "power_saving") if battery
         else ("performance", "performance", "base")
     )
 
@@ -100,7 +100,11 @@ def configure_hardware(battery: bool, root: Path = SYSFS) -> None:
     if read(pstate / "status") != "active":
         raise RuntimeError("Intel P-state must use active mode; run install-hardware.sh")
     cpus, gpus = cpu_policies(root), gpu_policies(root)
-    if not battery:
+    _, epp, gpu_profile = expected(battery)
+    if battery:
+        for cpu in cpus:
+            write(cpu / "energy_performance_preference", epp)
+    else:
         # Restore supported ceilings, without raising firmware power/thermal limits.
         write(pstate / "no_turbo", "0")
         write(pstate / "max_perf_pct", "100")
@@ -112,7 +116,7 @@ def configure_hardware(battery: bool, root: Path = SYSFS) -> None:
     if boost.exists():
         write(boost, "0" if battery else "1")
     for gpu in gpus:
-        write(gpu, expected(battery)[2])
+        write(gpu, gpu_profile)
 
 
 def status(upower: Properties, ppd: Properties, root: Path = SYSFS) -> dict:
@@ -222,6 +226,11 @@ class Monitor:
         if "OnBattery" in set(changed.keys()) | set(invalidated):
             self.request()
 
+    def epp_changed(self, _monitor, _file, _other, event) -> None:
+        # PPD can rewrite EPP after resume or unplug without changing its profile.
+        if self.last_source is True and event == Gio.FileMonitorEvent.CHANGED:
+            self.request()
+
     def profile_changed(self, _proxy, changed, invalidated) -> None:
         if "ActiveProfile" not in set(changed.keys()) | set(invalidated):
             return
@@ -239,6 +248,14 @@ class Monitor:
 
     def run(self) -> int:
         login = Properties(*LOGIN, name="org.freedesktop.login1")
+        # Keep the monitors alive for the lifetime of the main loop.
+        epp_monitors = [
+            Gio.File.new_for_path(str(cpu / "energy_performance_preference"))
+            .monitor_file(Gio.FileMonitorFlags.NONE, None)
+            for cpu in cpu_policies(self.root)
+        ]
+        for monitor in epp_monitors:
+            monitor.connect("changed", self.epp_changed)
         self.upower.proxy.connect("g-properties-changed", self.power_changed)
         self.ppd.proxy.connect("g-properties-changed", self.profile_changed)
         for source in (self.upower, self.ppd, login):
